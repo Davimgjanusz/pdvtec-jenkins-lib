@@ -1,0 +1,214 @@
+<h2>executarOndaPdv</h2>
+
+<p>
+  Orquestra o ciclo completo e seguro de atualização de um PDV em um agente:
+  <strong>backupPdv → atualizarPdv → healthcheckPdv</strong>, com rollback
+  automático na primeira falha.
+</p>
+
+<p>
+  É o step que você deve usar no dia a dia. Ele reduz um estágio inteiro do
+  Jenkinsfile — backup, atualização, validação, <code>post { failure }</code> e
+  tratamento de erro — a uma única chamada.
+</p>
+
+<h3>Comportamento em caso de falha</h3>
+
+<ol>
+  <li>Registra no log a etapa que falhou e o motivo.</li>
+  <li>Aciona <code>rollbackPdv</code>, restaurando o último backup.</li>
+  <li>
+    Relança a exceção original, de modo que o estágio fique
+    <code>FAILURE</code>.
+  </li>
+</ol>
+
+<p>
+  <strong>Um rollback bem-sucedido não deixa a onda verde.</strong> A loja
+  voltou ao estado anterior, mas a atualização fracassou e alguém precisa
+  investigar. Se o próprio rollback falhar, o log recebe um aviso destacado de
+  estado inconsistente, e a exceção original — a causa raiz — é a que é
+  relançada.
+</p>
+
+<h3>Parâmetros</h3>
+
+<table>
+  <tr>
+    <th>Parâmetro</th><th>Tipo</th><th>Padrão</th><th>Descrição</th>
+  </tr>
+  <tr>
+    <td><code>versao</code></td>
+    <td>String</td>
+    <td><em>obrigatório</em></td>
+    <td>Versão do pacote a aplicar. Validada antes de qualquer execução.</td>
+  </tr>
+  <tr>
+    <td><code>sistema</code></td>
+    <td>String</td>
+    <td><code>'linux'</code></td>
+    <td><code>'linux'</code> ou <code>'windows'</code>.</td>
+  </tr>
+  <tr>
+    <td><code>rollbackAutomatico</code></td>
+    <td>Boolean</td>
+    <td><code>true</code></td>
+    <td>
+      Com <code>false</code>, a falha é relançada <em>sem</em> reverter a loja.
+      Use apenas para depuração em ambiente de teste, nunca em produção.
+    </td>
+  </tr>
+  <tr>
+    <td><code>timeoutBackupSegundos</code></td>
+    <td>Integer</td>
+    <td><code>120</code></td>
+    <td>Lido de <code>padroes-pdv.json</code>.</td>
+  </tr>
+  <tr>
+    <td><code>timeoutAtualizacaoSegundos</code></td>
+    <td>Integer</td>
+    <td><code>300</code></td>
+    <td>Lido de <code>padroes-pdv.json</code>.</td>
+  </tr>
+  <tr>
+    <td><code>timeoutHealthcheckSegundos</code></td>
+    <td>Integer</td>
+    <td><code>60</code></td>
+    <td>Prazo de cada tentativa do healthcheck.</td>
+  </tr>
+  <tr>
+    <td><code>timeoutRollbackSegundos</code></td>
+    <td>Integer</td>
+    <td><code>180</code></td>
+    <td>Lido de <code>padroes-pdv.json</code>.</td>
+  </tr>
+  <tr>
+    <td><code>retentativas</code></td>
+    <td>Integer</td>
+    <td><code>3</code></td>
+    <td>Repassado ao <code>healthcheckPdv</code>.</td>
+  </tr>
+  <tr>
+    <td><code>intervaloSegundos</code></td>
+    <td>Integer</td>
+    <td><code>5</code></td>
+    <td>Repassado ao <code>healthcheckPdv</code>.</td>
+  </tr>
+  <tr>
+    <td>
+      <code>scriptPathBackup</code>, <code>scriptPathAtualizacao</code>,
+      <code>scriptPathHealthcheck</code>, <code>scriptPathRollback</code>
+    </td>
+    <td>String</td>
+    <td>conforme o sistema</td>
+    <td>
+      Sobrescrevem individualmente o caminho de cada script, caso o layout do
+      repositório de scripts seja diferente do padrão.
+    </td>
+  </tr>
+</table>
+
+<h3>Exemplo: antes e depois</h3>
+
+<p>Um estágio escrito à mão:</p>
+
+<pre>
+stage('Onda 1 - Loja Piloto') {
+    agent { label 'loja-01' }
+    steps {
+        backupPdv(versao: params.VERSAO_PACOTE)
+        atualizarPdv(versao: params.VERSAO_PACOTE)
+        healthcheckPdv()
+    }
+    post {
+        failure {
+            rollbackPdv()
+        }
+    }
+}
+</pre>
+
+<p>O mesmo estágio com <code>executarOndaPdv</code>:</p>
+
+<pre>
+stage('Onda 1 - Loja Piloto') {
+    agent { label 'loja-01' }
+    steps {
+        executarOndaPdv(versao: params.VERSAO_PACOTE)
+    }
+}
+</pre>
+
+<h3>Exemplo completo: rollout em duas ondas</h3>
+
+<pre>
+@Library('pdvtec-shared-library@main') _
+
+pipeline {
+    agent none
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '30', daysToKeepStr: '60'))
+        disableConcurrentBuilds()
+        timestamps()
+    }
+
+    parameters {
+        string(name: 'VERSAO_PACOTE', defaultValue: '1.0.0',
+               description: 'Versão do pacote a aplicar nas lojas')
+    }
+
+    stages {
+        stage('Aprovar rollout') {
+            steps {
+                input(
+                    message: "Aplicar a versão ${params.VERSAO_PACOTE} nas lojas?",
+                    ok: 'Aprovar'
+                )
+            }
+        }
+
+        stage('Onda 1 - Piloto') {
+            agent { label 'loja-01' }
+            steps {
+                executarOndaPdv(versao: params.VERSAO_PACOTE)
+            }
+        }
+
+        stage('Onda 2 - Produção') {
+            agent { label 'pdv-producao' }
+            steps {
+                executarOndaPdv(
+                    versao: params.VERSAO_PACOTE,
+                    retentativas: 5,
+                    intervaloSegundos: 10
+                )
+            }
+        }
+    }
+
+    post {
+        failure {
+            echo "Rollout da versão ${params.VERSAO_PACOTE} falhou. Verifique o rollback no log da onda."
+        }
+    }
+}
+</pre>
+
+<h3>Observações</h3>
+
+<ul>
+  <li>
+    Os scripts de operação vêm do repositório
+    <code>pdvtec-automacao-pdv</code> e precisam estar no workspace do agente.
+    Em um pipeline multibranch com <code>checkout scm</code> isso é automático;
+    caso contrário, faça o checkout desse repositório antes de chamar o step.
+  </li>
+  <li>
+    Os timeouts padrão vêm de
+    <code>resources/br/com/pdvtec/config/padroes-pdv.json</code>, lido via
+    <code>libraryResource</code>. A leitura usa o step <code>readJSON</code>,
+    do plugin <em>Pipeline Utility Steps</em>; sem ele, o step registra um
+    aviso e usa os mesmos valores definidos em código.
+  </li>
+</ul>

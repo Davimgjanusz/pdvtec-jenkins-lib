@@ -1,0 +1,41 @@
+# ---------------------------------------------------------------------------
+# .gitignore da pdvtec-jenkins-shared-library
+#
+# Este repositorio versiona apenas codigo Groovy, documentacao dos steps e
+# recursos estaticos. Nada de artefato de build ou configuracao local.
+# ---------------------------------------------------------------------------
+
+# --- Build e ferramentas de dependencia ----------------------------------
+.gradle/
+build/
+target/
+out/
+*.class
+*.jar
+
+# --- Editores e IDEs ------------------------------------------------------
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.code-workspace
+
+# --- Logs -----------------------------------------------------------------
+*.log
+logs/
+
+# --- Configuracao local e segredos ---------------------------------------
+.env
+.env.*
+!.env.example
+
+# --- Sistema operacional --------------------------------------------------
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# --- Temporarios ----------------------------------------------------------
+*.tmp
+*.swp
+*~

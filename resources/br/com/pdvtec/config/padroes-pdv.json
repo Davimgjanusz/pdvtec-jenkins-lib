@@ -1,0 +1,7 @@
+{
+  "timeoutBackupSegundos": 120,
+  "timeoutAtualizacaoSegundos": 300,
+  "timeoutHealthcheckSegundos": 60,
+  "timeoutRollbackSegundos": 180,
+  "sistemasSuportados": ["linux", "windows"]
+}

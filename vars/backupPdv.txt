@@ -1,0 +1,111 @@
+<h2>backupPdv</h2>
+
+<p>
+  Gera o backup da instalação do PDV no agente da loja, antes de qualquer
+  atualização. É a primeira etapa obrigatória de toda onda de rollout: sem
+  backup confirmado, o <code>rollbackPdv</code> não tem para onde voltar.
+</p>
+
+<p>
+  O step apenas orquestra. O trabalho real é feito pelo script local do
+  repositório <code>pdvtec-automacao-pdv</code>, que precisa estar no
+  workspace do agente (<code>scripts/linux/backup-pdv.sh</code> ou
+  <code>scripts/windows/backup-pdv.ps1</code>).
+</p>
+
+<h3>Parâmetros</h3>
+
+<table>
+  <tr>
+    <th>Parâmetro</th><th>Tipo</th><th>Padrão</th><th>Descrição</th>
+  </tr>
+  <tr>
+    <td><code>versao</code></td>
+    <td>String</td>
+    <td><em>obrigatório</em></td>
+    <td>
+      Versão do pacote que será aplicada. Entra no nome do arquivo de backup.
+      Validada por <code>PdvValidator.isVersaoValida</code>: aceita apenas
+      letras, dígitos, ponto, underscore e hífen, até 64 caracteres, sem
+      <code>..</code>. Qualquer metacaractere de shell é rejeitado.
+    </td>
+  </tr>
+  <tr>
+    <td><code>sistema</code></td>
+    <td>String</td>
+    <td><code>'linux'</code></td>
+    <td>
+      <code>'linux'</code> ou <code>'windows'</code> (aceita qualquer caixa).
+      Define se o step usa <code>sh</code> ou <code>powershell</code>.
+    </td>
+  </tr>
+  <tr>
+    <td><code>scriptPath</code></td>
+    <td>String</td>
+    <td>
+      <code>scripts/linux/backup-pdv.sh</code> ou
+      <code>scripts/windows/backup-pdv.ps1</code>
+    </td>
+    <td>
+      Caminho relativo ao workspace. Precisa ser relativo, sem
+      <code>..</code> e sem metacaracteres.
+    </td>
+  </tr>
+  <tr>
+    <td><code>timeoutSegundos</code></td>
+    <td>Integer</td>
+    <td><code>120</code></td>
+    <td>
+      Tempo máximo da execução. Esgotado o prazo, o step é abortado e o
+      estágio falha.
+    </td>
+  </tr>
+</table>
+
+<h3>Exemplo de uso</h3>
+
+<pre>
+@Library('pdvtec-shared-library@main') _
+
+pipeline {
+    agent { label 'loja-01' }
+    parameters {
+        string(name: 'VERSAO_PACOTE', defaultValue: '1.0.0')
+    }
+    stages {
+        stage('Backup') {
+            steps {
+                backupPdv(versao: params.VERSAO_PACOTE)
+            }
+        }
+        stage('Backup em loja Windows') {
+            steps {
+                backupPdv(
+                    versao: params.VERSAO_PACOTE,
+                    sistema: 'windows',
+                    timeoutSegundos: 300
+                )
+            }
+        }
+    }
+}
+</pre>
+
+<h3>Observações</h3>
+
+<ul>
+  <li>
+    A versão <strong>não</strong> é interpolada na linha de comando. Ela é
+    passada ao script pela variável de ambiente
+    <code>PDV_TARGET_VERSION</code>, via <code>withEnv</code>, de modo que o
+    valor seja sempre tratado como dado e nunca como código.
+  </li>
+  <li>
+    No Linux o step aplica <code>chmod +x</code> no script antes de executar,
+    cobrindo o caso de o bit de execução ter se perdido no checkout.
+  </li>
+  <li>
+    Para o ciclo completo (backup, atualização, healthcheck e rollback
+    automático em caso de falha), prefira <code>executarOndaPdv</code>.
+  </li>
+</ul>

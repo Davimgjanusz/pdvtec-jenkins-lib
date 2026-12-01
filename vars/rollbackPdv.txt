@@ -1,0 +1,95 @@
+<h2>rollbackPdv</h2>
+
+<p>
+  Restaura o PDV a partir do último backup gerado no agente e sobe o serviço
+  novamente. É a rede de segurança da onda de rollout.
+</p>
+
+<p>
+  O step registra início e conclusão de forma bem visível no console, entre
+  linhas de separação. Quem abrir o log de um build vermelho precisa
+  identificar em segundos se a loja foi revertida ou se ficou em estado
+  inconsistente.
+</p>
+
+<h3>Parâmetros</h3>
+
+<table>
+  <tr>
+    <th>Parâmetro</th><th>Tipo</th><th>Padrão</th><th>Descrição</th>
+  </tr>
+  <tr>
+    <td><code>sistema</code></td>
+    <td>String</td>
+    <td><code>'linux'</code></td>
+    <td><code>'linux'</code> ou <code>'windows'</code>.</td>
+  </tr>
+  <tr>
+    <td><code>scriptPath</code></td>
+    <td>String</td>
+    <td>
+      <code>scripts/linux/rollback-pdv.sh</code> ou
+      <code>scripts/windows/rollback-pdv.ps1</code>
+    </td>
+    <td>Caminho relativo ao workspace, sem <code>..</code>.</td>
+  </tr>
+  <tr>
+    <td><code>timeoutSegundos</code></td>
+    <td>Integer</td>
+    <td><code>180</code></td>
+    <td>
+      Prazo maior que o do backup: restaurar envolve limpar a instalação,
+      reextrair o pacote e subir o serviço.
+    </td>
+  </tr>
+</table>
+
+<h3>Exemplo de uso</h3>
+
+<p>Acionado automaticamente no <code>post { failure }</code> de um estágio:</p>
+
+<pre>
+@Library('pdvtec-shared-library@main') _
+
+pipeline {
+    agent { label 'loja-01' }
+    parameters {
+        string(name: 'VERSAO_PACOTE', defaultValue: '1.0.0')
+    }
+    stages {
+        stage('Atualizar loja piloto') {
+            steps {
+                backupPdv(versao: params.VERSAO_PACOTE)
+                atualizarPdv(versao: params.VERSAO_PACOTE)
+                healthcheckPdv()
+            }
+            post {
+                failure {
+                    rollbackPdv()
+                }
+            }
+        }
+    }
+}
+</pre>
+
+<h3>Observações</h3>
+
+<ul>
+  <li>
+    O step <strong>não</strong> recebe <code>versao</code>. O backup já carrega
+    a versão a restaurar; aceitar uma versão aqui abriria espaço para reverter
+    a loja para a versão errada.
+  </li>
+  <li>
+    Se não houver backup no agente, o script local falha com mensagem
+    explícita, e o step falha junto. Esse é o motivo pelo qual
+    <code>backupPdv</code> é obrigatório no início de toda onda.
+  </li>
+  <li>
+    Em vez de escrever o <code>post { failure }</code> à mão, prefira
+    <code>executarOndaPdv</code>: ele já encadeia backup, atualização e
+    healthcheck, aciona o rollback na primeira falha e relança a exceção para
+    o estágio ficar vermelho.
+  </li>
+</ul>

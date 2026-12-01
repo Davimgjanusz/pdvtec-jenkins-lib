@@ -1,0 +1,109 @@
+<h2>healthcheckPdv</h2>
+
+<p>
+  Valida se o PDV voltou saudável depois de uma atualização ou de um rollback.
+  É o step que decide se a onda avança ou se a loja precisa ser revertida.
+</p>
+
+<p>
+  O serviço do PDV costuma levar alguns segundos para subir após o restart,
+  então o step tolera falhas transitórias: tenta até <code>retentativas</code>
+  vezes, aguardando <code>intervaloSegundos</code> <em>entre</em> as
+  tentativas.
+</p>
+
+<h3>Parâmetros</h3>
+
+<table>
+  <tr>
+    <th>Parâmetro</th><th>Tipo</th><th>Padrão</th><th>Descrição</th>
+  </tr>
+  <tr>
+    <td><code>sistema</code></td>
+    <td>String</td>
+    <td><code>'linux'</code></td>
+    <td><code>'linux'</code> ou <code>'windows'</code>.</td>
+  </tr>
+  <tr>
+    <td><code>scriptPath</code></td>
+    <td>String</td>
+    <td>
+      <code>scripts/linux/healthcheck-pdv.sh</code> ou
+      <code>scripts/windows/healthcheck-pdv.ps1</code>
+    </td>
+    <td>Caminho relativo ao workspace, sem <code>..</code>.</td>
+  </tr>
+  <tr>
+    <td><code>timeoutSegundos</code></td>
+    <td>Integer</td>
+    <td><code>60</code></td>
+    <td>Prazo máximo de <strong>cada</strong> tentativa, não do conjunto.</td>
+  </tr>
+  <tr>
+    <td><code>retentativas</code></td>
+    <td>Integer</td>
+    <td><code>3</code></td>
+    <td>
+      Número total de tentativas, incluindo a primeira. Precisa ser no mínimo
+      <code>1</code>.
+    </td>
+  </tr>
+  <tr>
+    <td><code>intervaloSegundos</code></td>
+    <td>Integer</td>
+    <td><code>5</code></td>
+    <td>
+      Espera antes de cada nova tentativa. Não há espera antes da primeira,
+      nem depois da última.
+    </td>
+  </tr>
+</table>
+
+<p>
+  Note que o pior caso de duração é
+  <code>retentativas &times; timeoutSegundos + (retentativas - 1) &times; intervaloSegundos</code>.
+  Com os padrões: 3 &times; 60 + 2 &times; 5 = 190 segundos.
+</p>
+
+<h3>Exemplo de uso</h3>
+
+<pre>
+@Library('pdvtec-shared-library@main') _
+
+pipeline {
+    agent { label 'loja-01' }
+    stages {
+        stage('Validar PDV') {
+            steps {
+                healthcheckPdv()
+            }
+        }
+        stage('Validar PDV lento') {
+            steps {
+                healthcheckPdv(
+                    sistema: 'windows',
+                    retentativas: 6,
+                    intervaloSegundos: 10,
+                    timeoutSegundos: 90
+                )
+            }
+        }
+    }
+}
+</pre>
+
+<h3>Observações</h3>
+
+<ul>
+  <li>
+    Este step não recebe <code>versao</code>: ele verifica o estado corrente
+    do PDV, qualquer que seja a versão instalada. Para confirmar que a versão
+    esperada é a que está no ar, o próprio script de healthcheck lê o
+    <code>VERSAO_ATUAL.txt</code> gravado pela atualização.
+  </li>
+  <li>
+    Esgotadas as tentativas, o step falha e marca o estágio como
+    <code>FAILURE</code>. Em <code>executarOndaPdv</code>, essa falha é o
+    gatilho do rollback automático.
+  </li>
+</ul>

@@ -1,0 +1,31 @@
+# ---------------------------------------------------------------------------
+# .gitattributes da pdvtec-jenkins-shared-library
+#
+# O Jenkins faz checkout desta biblioteca no Controller (Linux, na maioria das
+# instalacoes) e interpreta os .groovy diretamente. Um arquivo com CRLF ou BOM
+# pode quebrar o parser Groovy e a renderizacao dos .txt na pagina
+# "Global Variable Reference". Por isso as quebras de linha sao fixadas aqui,
+# e nao deixadas a cargo do core.autocrlf de cada estacao de trabalho.
+# ---------------------------------------------------------------------------
+
+# Padrao: detecta texto e normaliza para LF no repositorio e no checkout.
+* text=auto eol=lf
+
+# --- Arquivos da biblioteca: sempre LF, sempre UTF-8 sem BOM --------------
+*.groovy text eol=lf
+*.txt    text eol=lf
+*.json   text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.md     text eol=lf
+*.gradle text eol=lf
+
+# --- Binarios: nunca converter -------------------------------------------
+*.jar binary
+*.zip binary
+*.png binary
+*.jpg binary
+*.pdf binary
+
+# --- Diff mais legivel no GitHub -----------------------------------------
+*.groovy diff=java

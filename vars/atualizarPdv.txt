@@ -1,0 +1,95 @@
+<h2>atualizarPdv</h2>
+
+<p>
+  Aplica a versão informada do pacote no PDV do agente, substituindo os
+  arquivos da instalação e reiniciando o serviço. É a etapa que efetivamente
+  altera a loja.
+</p>
+
+<p>
+  <strong>Pressupõe que <code>backupPdv</code> já rodou com sucesso nesta
+  mesma onda.</strong> Sem backup confirmado, uma falha aqui deixa a loja em
+  estado inconsistente e sem caminho de volta.
+</p>
+
+<h3>Parâmetros</h3>
+
+<table>
+  <tr>
+    <th>Parâmetro</th><th>Tipo</th><th>Padrão</th><th>Descrição</th>
+  </tr>
+  <tr>
+    <td><code>versao</code></td>
+    <td>String</td>
+    <td><em>obrigatório</em></td>
+    <td>
+      Versão do pacote a aplicar. Precisa corresponder a uma pasta existente
+      sob <code>PDV_PACOTE_PATH</code> no agente. Validada por
+      <code>PdvValidator.isVersaoValida</code>.
+    </td>
+  </tr>
+  <tr>
+    <td><code>sistema</code></td>
+    <td>String</td>
+    <td><code>'linux'</code></td>
+    <td><code>'linux'</code> ou <code>'windows'</code>.</td>
+  </tr>
+  <tr>
+    <td><code>scriptPath</code></td>
+    <td>String</td>
+    <td>
+      <code>scripts/linux/atualizar-pdv.sh</code> ou
+      <code>scripts/windows/atualizar-pdv.ps1</code>
+    </td>
+    <td>Caminho relativo ao workspace, sem <code>..</code>.</td>
+  </tr>
+  <tr>
+    <td><code>timeoutSegundos</code></td>
+    <td>Integer</td>
+    <td><code>300</code></td>
+    <td>
+      Prazo maior que o do backup porque a atualização para o serviço, copia
+      arquivos e sobe o serviço novamente.
+    </td>
+  </tr>
+</table>
+
+<h3>Exemplo de uso</h3>
+
+<pre>
+@Library('pdvtec-shared-library@main') _
+
+pipeline {
+    agent { label 'loja-01' }
+    parameters {
+        string(name: 'VERSAO_PACOTE', defaultValue: '1.0.0')
+    }
+    stages {
+        stage('Atualizar PDV') {
+            steps {
+                backupPdv(versao: params.VERSAO_PACOTE)
+                atualizarPdv(versao: params.VERSAO_PACOTE)
+                healthcheckPdv()
+            }
+        }
+    }
+}
+</pre>
+
+<h3>Observações</h3>
+
+<ul>
+  <li>
+    No Linux o comando efetivo é
+    <code>./scripts/linux/atualizar-pdv.sh "$PDV_TARGET_VERSION"</code>; no
+    Windows,
+    <code>&amp; './scripts/windows/atualizar-pdv.ps1' -Versao $env:PDV_TARGET_VERSION</code>.
+    Em ambos os casos a versão vem do ambiente, não da string do comando.
+  </li>
+  <li>
+    Este step <strong>não</strong> valida se a atualização funcionou. Chame
+    sempre <code>healthcheckPdv</code> depois, ou use
+    <code>executarOndaPdv</code>, que já encadeia as três etapas e aciona o
+    rollback automaticamente.
+  </li>
+</ul>

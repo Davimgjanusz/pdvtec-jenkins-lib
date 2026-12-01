@@ -1,0 +1,229 @@
+name: Validacao da Shared Library
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main ]
+
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      # ---------------------------------------------------------------------
+      # Um arquivo em vars/ com o nome de um step nativo do Jenkins o
+      # sobrescreve silenciosamente em todos os pipelines que importam a
+      # biblioteca. Um vars/sh.groovy quebraria literalmente todo o Jenkins.
+      # ---------------------------------------------------------------------
+      - name: Verificar sobrescrita de steps nativos do Jenkins
+        run: |
+          set -euo pipefail
+          PROIBIDOS="sh bat powershell echo timeout input node stage script steps pipeline parallel retry sleep error build checkout dir withEnv archive emailext"
+          FALHOU=0
+          for arquivo in vars/*.groovy; do
+            nome="$(basename "$arquivo" .groovy)"
+            for proibido in $PROIBIDOS; do
+              if [ "$nome" = "$proibido" ]; then
+                echo "::error file=$arquivo::'$nome' e um step nativo do Jenkins e nao pode ser sobrescrito em vars/"
+                FALHOU=1
+              fi
+            done
+          done
+          if [ "$FALHOU" -ne 0 ]; then
+            exit 1
+          fi
+          echo "OK: nenhum arquivo em vars/ sobrescreve step nativo."
+
+      # ---------------------------------------------------------------------
+      # O Jenkins renderiza vars/<nome>.txt na pagina Global Variable
+      # Reference. Um step sem .txt fica sem documentacao para quem escreve
+      # Jenkinsfile, e um .txt orfao indica step removido pela metade.
+      # ---------------------------------------------------------------------
+      - name: Verificar pares .groovy / .txt em vars/
+        run: |
+          set -euo pipefail
+          FALHOU=0
+          for arquivo in vars/*.groovy; do
+            par="${arquivo%.groovy}.txt"
+            if [ ! -f "$par" ]; then
+              echo "::error file=$arquivo::falta a documentacao $par"
+              FALHOU=1
+            fi
+          done
+          for arquivo in vars/*.txt; do
+            par="${arquivo%.txt}.groovy"
+            if [ ! -f "$par" ]; then
+              echo "::error file=$arquivo::documentacao orfa, nao existe $par"
+              FALHOU=1
+            fi
+          done
+          if [ "$FALHOU" -ne 0 ]; then
+            exit 1
+          fi
+          echo "OK: todo step em vars/ tem o .txt correspondente."
+
+      # ---------------------------------------------------------------------
+      # Os recursos sao lidos em tempo de build pelo pipeline. Um JSON
+      # invalido so apareceria na hora do rollout em uma loja.
+      # ---------------------------------------------------------------------
+      - name: Validar JSON dos recursos
+        run: |
+          set -euo pipefail
+          for arquivo in $(find resources -name '*.json' | sort); do
+            node -e "JSON.parse(require('fs').readFileSync('$arquivo','utf8'))"
+            echo "OK: $arquivo"
+          done
+
+      # ---------------------------------------------------------------------
+      # Encoding e quebras de linha: o Controller do Jenkins (Linux) interpreta
+      # os .groovy direto do checkout. BOM ou CRLF podem quebrar o parser e a
+      # renderizacao dos .txt.
+      # ---------------------------------------------------------------------
+      - name: Verificar ausencia de BOM e de CRLF
+        run: |
+          set -euo pipefail
+          FALHOU=0
+          while IFS= read -r arquivo; do
+            if head -c 3 "$arquivo" | od -An -tx1 | tr -d ' \n' | grep -qi '^efbbbf'; then
+              echo "::error file=$arquivo::arquivo com BOM; use UTF-8 sem BOM"
+              FALHOU=1
+            fi
+            if grep -qU $'\r' "$arquivo"; then
+              echo "::error file=$arquivo::arquivo com CRLF; use LF"
+              FALHOU=1
+            fi
+          done < <(git ls-files '*.groovy' '*.txt' '*.json' '*.yml' '*.md')
+          if [ "$FALHOU" -ne 0 ]; then
+            exit 1
+          fi
+          echo "OK: todos os arquivos em UTF-8 sem BOM e com LF."
+
+      # ---------------------------------------------------------------------
+      # Instala o Groovy para a checagem de sintaxe. E opcional: se o pacote
+      # nao estiver disponivel no runner, o passo seguinte faz a validacao
+      # estrutural como alternativa.
+      # ---------------------------------------------------------------------
+      - name: Instalar Groovy
+        id: groovy
+        continue-on-error: true
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq groovy
+
+      # ---------------------------------------------------------------------
+      # A checagem para na fase CONVERSION do compilador, que monta a AST sem
+      # resolver imports nem classes. Isso e proposital: 'com.cloudbees.groovy
+      # .cps.NonCPS' e os steps do Jenkins so existem dentro do Controller, e
+      # uma compilacao completa falharia aqui por falta deles. O que queremos
+      # detectar e erro de sintaxe: chave nao fechada, parentese solto, string
+      # mal terminada.
+      # ---------------------------------------------------------------------
+      - name: Validar sintaxe Groovy (parser oficial)
+        if: steps.groovy.outcome == 'success'
+        run: |
+          set -euo pipefail
+          cat > /tmp/verificar-sintaxe.groovy <<'GROOVY'
+          import org.codehaus.groovy.control.CompilationUnit
+          import org.codehaus.groovy.control.Phases
+
+          if (args.length == 0) {
+              System.err.println('Nenhum arquivo .groovy informado.')
+              System.exit(1)
+          }
+
+          def unidade = new CompilationUnit()
+          args.each { caminho -> unidade.addSource(new File(caminho)) }
+
+          try {
+              unidade.compile(Phases.CONVERSION)
+              args.each { println "OK: ${it}" }
+          } catch (Exception err) {
+              System.err.println("ERRO de sintaxe Groovy:\n${err.message}")
+              System.exit(1)
+          }
+          GROOVY
+          groovy /tmp/verificar-sintaxe.groovy $(find vars src -name '*.groovy' | sort)
+
+      # ---------------------------------------------------------------------
+      # Alternativa quando o Groovy nao esta disponivel: confere o balanceamento
+      # de chaves, parenteses e colchetes fora de strings e comentarios, alem da
+      # presenca de 'def call' em cada step de vars/.
+      # ---------------------------------------------------------------------
+      - name: Validacao estrutural dos .groovy (sem Groovy instalado)
+        if: steps.groovy.outcome != 'success'
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const { execSync } = require('child_process');
+
+          const arquivos = execSync("find vars src -name '*.groovy' | sort", { encoding: 'utf8' })
+            .split('\n').filter(Boolean);
+
+          let falhou = false;
+
+          for (const arquivo of arquivos) {
+            const texto = fs.readFileSync(arquivo, 'utf8');
+            const pilha = [];
+            const pares = { '}': '{', ')': '(', ']': '[' };
+            let i = 0, linha = 1;
+            let estado = 'codigo';
+
+            while (i < texto.length) {
+              const c = texto[i];
+              const prox = texto[i + 1];
+              if (c === '\n') linha++;
+
+              if (estado === 'codigo') {
+                if (c === '/' && prox === '/') { estado = 'linha'; i += 2; continue; }
+                if (c === '/' && prox === '*') { estado = 'bloco'; i += 2; continue; }
+                if (texto.startsWith('"""', i)) { estado = 'tripla-dupla'; i += 3; continue; }
+                if (texto.startsWith("'''", i)) { estado = 'tripla-simples'; i += 3; continue; }
+                if (c === '"') { estado = 'dupla'; i++; continue; }
+                if (c === "'") { estado = 'simples'; i++; continue; }
+                if (c === '{' || c === '(' || c === '[') pilha.push({ c, linha });
+                if (pares[c]) {
+                  const topo = pilha.pop();
+                  if (!topo || topo.c !== pares[c]) {
+                    console.log(`::error file=${arquivo},line=${linha}::'${c}' sem abertura correspondente`);
+                    falhou = true;
+                  }
+                }
+              } else if (estado === 'linha') {
+                if (c === '\n') estado = 'codigo';
+              } else if (estado === 'bloco') {
+                if (c === '*' && prox === '/') { estado = 'codigo'; i += 2; continue; }
+              } else if (estado === 'tripla-dupla') {
+                if (texto.startsWith('"""', i)) { estado = 'codigo'; i += 3; continue; }
+              } else if (estado === 'tripla-simples') {
+                if (texto.startsWith("'''", i)) { estado = 'codigo'; i += 3; continue; }
+              } else if (estado === 'dupla' || estado === 'simples') {
+                if (c === '\\') { i += 2; continue; }
+                if ((estado === 'dupla' && c === '"') || (estado === 'simples' && c === "'")) {
+                  estado = 'codigo';
+                }
+              }
+              i++;
+            }
+
+            if (pilha.length) {
+              const topo = pilha[pilha.length - 1];
+              console.log(`::error file=${arquivo},line=${topo.linha}::'${topo.c}' nunca fechado`);
+              falhou = true;
+            }
+            if (estado !== 'codigo') {
+              console.log(`::error file=${arquivo}::arquivo termina dentro de ${estado} (string ou comentario nao fechado)`);
+              falhou = true;
+            }
+            if (arquivo.startsWith('vars/') && !/def\s+call\s*\(/.test(texto)) {
+              console.log(`::error file=${arquivo}::todo step em vars/ precisa definir 'def call(...)'`);
+              falhou = true;
+            }
+            if (!falhou) console.log(`OK: ${arquivo}`);
+          }
+
+          if (falhou) process.exit(1);
+          console.log('OK: estrutura dos arquivos .groovy consistente.');
+          NODE
