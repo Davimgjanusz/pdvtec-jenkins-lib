@@ -12,6 +12,50 @@
   tratamento de erro — a uma única chamada.
 </p>
 
+<h3>Pré-requisito obrigatório: checkout no agente</h3>
+
+<p>
+  <strong>
+    O Jenkinsfile precisa fazer o checkout do repositório
+    <code>pdvtec-automacao-pdv</code> no agente da loja antes de chamar este
+    step.
+  </strong>
+</p>
+
+<p>
+  Os scripts executados (<code>scripts/linux/*.sh</code> e
+  <code>scripts/windows/*.ps1</code>) são resolvidos <em>relativos ao workspace
+  do agente</em> e não fazem parte desta biblioteca. Sem o checkout, o step
+  falha porque não encontra os scripts no diretório de trabalho.
+</p>
+
+<pre>
+stage('Onda 1 - Piloto') {
+    agent { label 'loja-01' }
+    steps {
+        checkout scm                  // repositorio do proprio Jenkinsfile
+        executarOndaPdv(versao: params.VERSAO_PACOTE)
+    }
+}
+</pre>
+
+<p>
+  Se o Jenkinsfile estiver em outro repositório, faça o checkout explícito em
+  vez de <code>checkout scm</code>:
+</p>
+
+<pre>
+checkout([
+    $class: 'GitSCM',
+    branches: [[name: '*/main']],
+    userRemoteConfigs: [[
+        url: 'https://github.com/Davimgjanusz/pdvtec-automacao-pdv.git',
+        credentialsId: 'github-pdvtec'
+    ]]
+])
+executarOndaPdv(versao: params.VERSAO_PACOTE)
+</pre>
+
 <h3>Comportamento em caso de falha</h3>
 
 <ol>
@@ -62,13 +106,13 @@
     <td><code>timeoutBackupSegundos</code></td>
     <td>Integer</td>
     <td><code>120</code></td>
-    <td>Lido de <code>padroes-pdv.json</code>.</td>
+    <td>Prazo do backup.</td>
   </tr>
   <tr>
     <td><code>timeoutAtualizacaoSegundos</code></td>
     <td>Integer</td>
     <td><code>300</code></td>
-    <td>Lido de <code>padroes-pdv.json</code>.</td>
+    <td>Prazo da atualização, que para e sobe o serviço.</td>
   </tr>
   <tr>
     <td><code>timeoutHealthcheckSegundos</code></td>
@@ -80,7 +124,7 @@
     <td><code>timeoutRollbackSegundos</code></td>
     <td>Integer</td>
     <td><code>180</code></td>
-    <td>Lido de <code>padroes-pdv.json</code>.</td>
+    <td>Prazo do rollback.</td>
   </tr>
   <tr>
     <td><code>retentativas</code></td>
@@ -199,16 +243,16 @@ pipeline {
 
 <ul>
   <li>
-    Os scripts de operação vêm do repositório
-    <code>pdvtec-automacao-pdv</code> e precisam estar no workspace do agente.
-    Em um pipeline multibranch com <code>checkout scm</code> isso é automático;
-    caso contrário, faça o checkout desse repositório antes de chamar o step.
+    <strong>O checkout do <code>pdvtec-automacao-pdv</code> no agente é
+    obrigatório</strong>, conforme a seção de pré-requisito acima. É a causa
+    mais comum de falha na primeira execução do step em uma loja nova.
   </li>
   <li>
-    Os timeouts padrão vêm de
-    <code>resources/br/com/pdvtec/config/padroes-pdv.json</code>, lido via
-    <code>libraryResource</code>. A leitura usa o step <code>readJSON</code>,
-    do plugin <em>Pipeline Utility Steps</em>; sem ele, o step registra um
-    aviso e usa os mesmos valores definidos em código.
+    Os timeouts padrão são constantes no código do step, sobrescrevíveis pelos
+    parâmetros acima. O arquivo
+    <code>resources/br/com/pdvtec/config/padroes-pdv.json</code> é
+    especificação de referência e não é lido em tempo de execução: a
+    biblioteca não depende do plugin <em>Pipeline Utility Steps</em>, e nada é
+    parseado na JVM do Controller.
   </li>
 </ul>

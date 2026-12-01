@@ -18,11 +18,14 @@ import br.com.pdvtec.PdvValidator
  *    `java.lang.Throwable` implementa `Serializable`, e as excecoes do
  *    proprio Jenkins sao projetadas para serem persistidas no estado do
  *    pipeline.
- *  - Os defaults vem de `resources/br/com/pdvtec/config/padroes-pdv.json`
- *    atraves de `libraryResource`. E uma leitura de ~200 bytes, feita uma vez,
- *    e os valores sao extraidos imediatamente para `int`, sem manter o objeto
- *    JSON vivo. Isso respeita a regra de nao fazer processamento pesado nem
- *    parsing de arquivo grande no Controller.
+ *  - Nenhuma leitura de arquivo ou parsing acontece no Controller: os timeouts
+ *    padrao sao constantes em codigo, sobrescrevivies pelo Jenkinsfile.
+ *
+ * IMPORTANTE: os scripts executados por este step (`scripts/linux/*.sh` e
+ * `scripts/windows/*.ps1`) vem do repositorio pdvtec-automacao-pdv e sao
+ * resolvidos RELATIVOS AO WORKSPACE DO AGENTE. O Jenkinsfile precisa fazer o
+ * checkout desse repositorio no agente da loja antes de chamar este step; sem
+ * isso, o step falha porque nao encontra os scripts.
  */
 def call(Map config = [:]) {
 
@@ -37,13 +40,26 @@ def call(Map config = [:]) {
         rollbackAutomatico = config.rollbackAutomatico as boolean
     }
 
-    // --- Defaults de timeout, lidos do recurso da biblioteca --------------
-    Map padroes = carregarPadroes()
-
-    int timeoutBackup = (config.timeoutBackupSegundos ?: padroes.backup) as int
-    int timeoutAtualizacao = (config.timeoutAtualizacaoSegundos ?: padroes.atualizacao) as int
-    int timeoutHealthcheck = (config.timeoutHealthcheckSegundos ?: padroes.healthcheck) as int
-    int timeoutRollback = (config.timeoutRollbackSegundos ?: padroes.rollback) as int
+    // --- Defaults de timeout, em segundos ---------------------------------
+    //
+    // Os valores vivem aqui, em codigo, de proposito. A alternativa seria ler
+    // resources/br/com/pdvtec/config/padroes-pdv.json com libraryResource +
+    // readJSON, e ela foi descartada por tres motivos:
+    //
+    //  1. acrescentaria dependencia do plugin Pipeline Utility Steps apenas
+    //     para obter quatro inteiros;
+    //  2. faria o parsing na JVM do Controller, contra a regra de manter o
+    //     Controller leve;
+    //  3. precisaria cair para estes mesmos valores em caso de falha de
+    //     leitura, ou seja, nao aumentaria a estabilidade em nada.
+    //
+    // O padroes-pdv.json permanece no repositorio como especificacao de
+    // referencia, para quem escreve Jenkinsfile consultar. Ao alterar um
+    // timeout aqui, atualize o JSON no mesmo commit.
+    int timeoutBackup = (config.timeoutBackupSegundos ?: 120) as int
+    int timeoutAtualizacao = (config.timeoutAtualizacaoSegundos ?: 300) as int
+    int timeoutHealthcheck = (config.timeoutHealthcheckSegundos ?: 60) as int
+    int timeoutRollback = (config.timeoutRollbackSegundos ?: 180) as int
 
     int retentativas = (config.retentativas ?: 3) as int
     int intervaloSegundos = (config.intervaloSegundos ?: 5) as int
@@ -112,30 +128,5 @@ def call(Map config = [:]) {
 
         // Relanca a falha original para o estagio ficar vermelho.
         throw err
-    }
-}
-
-/**
- * Le os timeouts padrao do recurso estatico da biblioteca.
- *
- * Os valores sao convertidos para `int` e devolvidos em um Map simples, para
- * que nenhum objeto de parser JSON permaneca vivo no estado do pipeline.
- * Se o recurso nao puder ser lido (ou o plugin pipeline-utility-steps nao
- * estiver instalado), cai para os mesmos valores em codigo, com aviso no log.
- */
-private Map carregarPadroes() {
-    try {
-        String conteudo = libraryResource('br/com/pdvtec/config/padroes-pdv.json')
-        Map dados = readJSON(text: conteudo)
-        return [
-            backup      : (dados.timeoutBackupSegundos ?: 120) as int,
-            atualizacao : (dados.timeoutAtualizacaoSegundos ?: 300) as int,
-            healthcheck : (dados.timeoutHealthcheckSegundos ?: 60) as int,
-            rollback    : (dados.timeoutRollbackSegundos ?: 180) as int
-        ]
-    } catch (Exception err) {
-        echo '[executarOndaPdv] AVISO: nao foi possivel ler padroes-pdv.json ' +
-             "(${err.message}); usando os timeouts padrao em codigo."
-        return [backup: 120, atualizacao: 300, healthcheck: 60, rollback: 180]
     }
 }

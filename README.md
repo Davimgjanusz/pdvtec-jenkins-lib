@@ -1,4 +1,4 @@
-# pdvtec-jenkins-shared-library
+# pdvtec-shared-library
 
 Shared Library do Jenkins (*Pipeline: Shared Groovy Libraries*) da **PDVTEC**.
 Concentra os steps de domínio usados pelos pipelines de atualização dos pontos
@@ -12,7 +12,7 @@ distintas:
 | Repositório | Papel |
 | --- | --- |
 | [`pdvtec-automacao-pdv`](https://github.com/Davimgjanusz/pdvtec-automacao-pdv) | Os scripts que rodam **dentro** do PDV (Bash e PowerShell) e o Jenkinsfile do rollout. É o que efetivamente toca a loja. |
-| `pdvtec-jenkins-lib` (este) | A cola entre o Jenkins e aqueles scripts: validação de entrada, timeouts, retentativas, rollback automático e documentação dos steps. |
+| `pdvtec-shared-library` (este) | A cola entre o Jenkins e aqueles scripts: validação de entrada, timeouts, retentativas, rollback automático e documentação dos steps. |
 
 A divisão existe por um motivo prático: os scripts precisam ser testáveis à mão
 em um PDV, sem Jenkins no caminho. Esta biblioteca não reimplementa a lógica de
@@ -40,7 +40,7 @@ vars/executarOndaPdv  ->  backupPdv -> atualizarPdv -> healthcheckPdv
 | --- | --- |
 | `vars/` | Steps globais, um arquivo por step, em `camelCase`. Cada `<nome>.groovy` tem um `<nome>.txt` com a documentação. |
 | `src/br/com/pdvtec/` | Classes auxiliares no layout de pacote Java. Hoje: `PdvValidator`. |
-| `resources/br/com/pdvtec/config/` | Recursos estáticos carregáveis via `libraryResource`. Hoje: `padroes-pdv.json` com os timeouts padrão. |
+| `resources/br/com/pdvtec/config/` | Recursos estáticos. Hoje: `padroes-pdv.json`, que documenta os timeouts padrão — veja a nota abaixo. |
 | `.github/workflows/` | `validar-library.yml` — valida steps, documentação, JSON, encoding e sintaxe Groovy. |
 
 ## Steps disponíveis
@@ -56,6 +56,30 @@ vars/executarOndaPdv  ->  backupPdv -> atualizarPdv -> healthcheckPdv
 A documentação completa de cada um, com todos os parâmetros, fica visível no
 próprio Jenkins em **Pipeline Syntax → Global Variable Reference**, renderizada
 a partir dos arquivos `vars/*.txt`.
+
+### Sobre `padroes-pdv.json`
+
+Os timeouts padrão são **constantes no código** dos steps, sobrescrevíveis por
+parâmetro no Jenkinsfile. O arquivo
+`resources/br/com/pdvtec/config/padroes-pdv.json` é **especificação de
+referência** e não é lido em tempo de execução.
+
+A leitura via `libraryResource` + `readJSON` foi avaliada e descartada: traria
+dependência do plugin *Pipeline Utility Steps* para obter quatro inteiros,
+faria parsing na JVM do Controller e, em caso de falha de leitura, teria de
+cair para esses mesmos valores — sem ganho de estabilidade.
+
+Consequência prática: **ao alterar um timeout no código, atualize o JSON no
+mesmo commit.** Nada quebra se eles divergirem, mas a referência passa a
+mentir.
+
+### Pré-requisito: checkout dos scripts no agente
+
+Os steps executam `scripts/linux/*.sh` e `scripts/windows/*.ps1` **relativos ao
+workspace do agente**. Esses scripts vêm do `pdvtec-automacao-pdv` e não fazem
+parte desta biblioteca — o Jenkinsfile precisa fazer o checkout deles no agente
+da loja antes de chamar qualquer step. É a causa mais comum de falha na
+primeira execução em uma loja nova. Detalhes na seção do exemplo completo.
 
 ## Como cadastrar a biblioteca no Jenkins
 
@@ -73,8 +97,8 @@ Há dois lugares para registrar a biblioteca, e a diferença entre eles é de
   Por isso a `main` deste repositório precisa de branch protection e revisão
   obrigatória.
 
-É a opção adequada aqui, porque os steps usam `libraryResource`, `withEnv` e
-`timeout` de forma legítima, e a biblioteca é mantida pela própria equipe.
+É a opção adequada aqui, porque os steps usam `withEnv`, `timeout` e `retry` de
+forma legítima, e a biblioteca é mantida pela própria equipe.
 
 Configuração:
 
@@ -83,13 +107,14 @@ Configuração:
 | Name | `pdvtec-shared-library` |
 | Default version | `main` |
 | Retrieval method | Modern SCM → Git |
-| Project repository | `https://github.com/Davimgjanusz/pdvtec-jenkins-lib.git` |
+| Project repository | `https://github.com/Davimgjanusz/pdvtec-shared-library.git` |
 | Allow default version to be overridden | marcado (permite `@Library('...@develop')` em teste) |
 | Include @Library changes in job recent changes | marcado |
 
-> O campo **Name** é o identificador usado no `@Library(...)` e é independente
-> do nome do repositório. Aqui o repositório se chama `pdvtec-jenkins-lib` e a
-> biblioteca, `pdvtec-shared-library`.
+> O campo **Name** é o identificador usado no `@Library(...)` e é tecnicamente
+> independente do nome do repositório. Mesmo assim, aqui os dois são
+> deliberadamente iguais — `pdvtec-shared-library` — para que ninguém precise
+> lembrar de uma tradução entre eles ao ler um Jenkinsfile.
 
 ### Folder-level Shared Libraries (*untrusted* / sandbox)
 
@@ -200,9 +225,41 @@ Para uma loja Windows, basta `sistema: 'windows'`:
 executarOndaPdv(versao: params.VERSAO_PACOTE, sistema: 'windows')
 ```
 
-O `checkout scm` é necessário porque os steps executam os scripts
+### O `checkout` não é opcional
+
+O `checkout scm` nos dois estágios acima é **obrigatório**. Os steps executam
 `scripts/linux/*.sh` e `scripts/windows/*.ps1` **relativos ao workspace do
-agente**. Eles vêm do repositório `pdvtec-automacao-pdv`, não desta biblioteca.
+agente**, e esses scripts vêm do `pdvtec-automacao-pdv` — não desta
+biblioteca. Importar a biblioteca com `@Library` disponibiliza os *steps*, não
+os scripts.
+
+Sem o checkout, o step falha com algo como
+`./scripts/linux/backup-pdv.sh: No such file or directory`.
+
+O `checkout scm` funciona quando o Jenkinsfile está no próprio
+`pdvtec-automacao-pdv`. Se ele morar em outro repositório, faça o checkout
+explícito:
+
+```groovy
+stage('Onda 1 - Piloto') {
+    agent { label "${params.LABEL_PILOTO}" }
+    steps {
+        checkout([
+            $class: 'GitSCM',
+            branches: [[name: '*/main']],
+            userRemoteConfigs: [[
+                url: 'https://github.com/Davimgjanusz/pdvtec-automacao-pdv.git',
+                credentialsId: 'github-pdvtec'
+            ]]
+        ])
+        executarOndaPdv(versao: params.VERSAO_PACOTE)
+    }
+}
+```
+
+Note que o checkout precisa acontecer **dentro** do estágio que declara o
+`agent` da loja. Um checkout feito em outro agente não coloca arquivo nenhum no
+workspace do PDV.
 
 ## Regras de desenvolvimento
 
@@ -255,10 +312,10 @@ Não faça processamento pesado, parsing de arquivo grande (`readFile` +
 `JsonSlurper`) nem requisição HTTP na JVM do Controller. Ele é compartilhado por
 todos os jobs da organização: o que você consome ali, consome de todos.
 
-O trabalho real vai para o agente, via `sh` ou `powershell`. A leitura de
-`padroes-pdv.json` em `executarOndaPdv` é a única exceção, e é deliberada: são
-~200 bytes de constantes, lidos uma vez, com os valores extraídos
-imediatamente para `int`.
+O trabalho real vai para o agente, via `sh` ou `powershell`. Esta biblioteca
+não lê nenhum arquivo em tempo de execução: os valores padrão são constantes em
+código, e por isso ela também não depende de nenhum plugin além do Pipeline
+básico.
 
 ### 4. Nunca sobrescrever steps nativos
 
